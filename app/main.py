@@ -101,7 +101,8 @@ async def invoke_tool(tool_name: str, payload: dict, x_api_key: str | None = Hea
 
     try:
         result = await mcp.call_tool(tool_name, payload)
-        return JSONResponse(content={"tool": tool_name, "result": result})
+        serialized = result.model_dump() if hasattr(result, "model_dump") else str(result)
+        return JSONResponse(content={"tool": tool_name, "result": serialized})
     except Exception as exc:
         logger.exception("Tool invocation failed: %s", tool_name)
         raise HTTPException(status_code=500, detail=str(exc))
