@@ -19,6 +19,7 @@ import uuid
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastmcp import FastMCP
 
@@ -40,6 +41,29 @@ logger.info("Registered %d tools: %s", len(TOOLS), ", ".join(TOOLS))
 REQUEST_COUNT = {"total": 0, "by_tool": {}}
 
 
+def serialize_tool_result(result):
+    """
+    FastMCP's call_tool() returns a ToolResult wrapper object with content
+    blocks and (usually) a structured_content field holding the clean,
+    already-parsed return value. Prefer that; fall back gracefully for
+    tools/versions that don't populate it.
+    """
+    structured = getattr(result, "structured_content", None)
+    if structured is not None:
+        return structured
+
+    content = getattr(result, "content", None)
+    if content:
+        texts = [block.text for block in content if getattr(block, "type", None) == "text"]
+        if texts:
+            return texts[0] if len(texts) == 1 else texts
+
+    if hasattr(result, "model_dump"):
+        return result.model_dump()
+
+    return str(result)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("MCP Tool Server starting up with tools: %s", TOOLS)
@@ -48,6 +72,13 @@ async def lifespan(app: FastAPI):
 
 
 api = FastAPI(title="MCP Tool Server", version="1.0.0", lifespan=lifespan)
+
+api.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins or ["*"],
+    allow_methods=["GET", "POST"],
+    allow_headers=["*"],
+)
 
 
 def check_api_key(x_api_key: str | None):
@@ -67,6 +98,23 @@ async def add_request_id(request: Request, call_next):
         request_id, request.method, request.url.path, response.status_code, duration_ms,
     )
     return response
+
+
+@api.get("/")
+async def root():
+    return {
+        "service": "MCP Tool Server",
+        "status": "ok",
+        "docs": "/docs",
+        "health": "/health",
+        "tools": "/tools",
+        "mcp_endpoint": "/mcp",
+    }
+
+
+@api.get("/favicon.ico", include_in_schema=False)
+async def favicon():
+    return JSONResponse(content=None, status_code=204)
 
 
 @api.get("/health")
@@ -101,7 +149,7 @@ async def invoke_tool(tool_name: str, payload: dict, x_api_key: str | None = Hea
 
     try:
         result = await mcp.call_tool(tool_name, payload)
-        serialized = result.model_dump() if hasattr(result, "model_dump") else str(result)
+        serialized = serialize_tool_result(result)
         return JSONResponse(content={"tool": tool_name, "result": serialized})
     except Exception as exc:
         logger.exception("Tool invocation failed: %s", tool_name)
